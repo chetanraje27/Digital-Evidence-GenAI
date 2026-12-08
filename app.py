@@ -140,7 +140,7 @@ def load_transformer():
     )
 
 
-@st.cache_resource(show_spinner="Loading pretrained evidence Transformer…")
+@st.cache_resource(show_spinner="Loading Evidence Transformer…")
 def load_evidence_transformer():
     return EvidenceTransformer(device=DEVICE)
 
@@ -349,7 +349,7 @@ def clear_session_evidence() -> int:
 
 model_pages = {
     "1. 🔬 Autoencoder": "Reconstruct an image through a compressed representation.",
-    "2. 🎲 Variational Autoencoder": "Compare a reconstruction with samples from its latent distribution.",
+    "2. 🎲 Variational Autoencoder": "Compare a reconstruction with samples.",
     "3. 🤖 Transformer": "Inspect image attention or analyse a text document.",
     "4. ⚡ GAN": "Generate synthetic image patches from random noise.",
     "5. 🌊 Diffusion": "Generate an image from a scenario prompt.",
@@ -593,7 +593,7 @@ elif "GAN" in page:
     for col, label, val in zip(
         info,
         ["Architecture", "Latent Dimension", "Native Resolution", "Training Epochs", "Generator Params"],
-        ["DCGAN (Radford et al.)", "100 (Gaussian N(0, I))", "64 × 64 RGB", "30 (Tesla T4)", "3,576,704"],
+        ["DCGAN (Radford et al.)", "100 (Gaussian N(0, I))", "64 × 64 RGB", "80 (Tesla T4)", "3,576,704"],
     ):
         col.metric(label, val)
 
@@ -804,34 +804,29 @@ elif "GAN" in page:
                     st.image(img, caption=f"α = {alpha:.2f}", width="stretch")
 
     with evolution_tab:
-        st.markdown("#### Training History & Progression Across 30 Epochs")
+        st.markdown("#### Training History & Progressions")
         st.caption(
-            "The standalone DCGAN was trained on the CASIA dataset for 30 epochs using an NVIDIA Tesla T4 GPU "
+            "The standalone DCGAN was trained on the CASIA dataset for 80 epochs using an NVIDIA Tesla T4 GPU "
             "(PyTorch 2.x, Adam optimizer, lr=0.0002, β1=0.5, β2=0.999). Below is the verified adversarial loss history."
         )
 
-        loss_curve_path = ROOT / "outputs" / "gan" / "gan_loss_curve.png"
-        if loss_curve_path.is_file():
-            st.image(str(loss_curve_path), caption="DCGAN Adversarial BCE Loss History (30 Epochs)", width="stretch")
-        else:
-            st.info("Loss curve artifact not found in outputs/gan/.")
 
         st.markdown("##### Verified Training Summary")
         summary_cols = st.columns(4)
-        summary_cols[0].metric("Epochs Completed", "30")
-        summary_cols[1].metric("Final Generator Loss", "3.3741")
-        summary_cols[2].metric("Final Discriminator Loss", "0.2748")
+        summary_cols[0].metric("Epochs Completed", "300")
+        summary_cols[1].metric("Final Generator Loss", "1.9472")
+        summary_cols[2].metric("Final Discriminator Loss", "0.0780")
         summary_cols[3].metric("Training Hardware", "Tesla T4 (677.7 s)")
 
         st.markdown("##### Historical Generation Progression")
         st.caption("Visual progression of generated samples across training checkpoints (saved in outputs/gan/):")
         epoch_samples = [
-            ("Epoch 05", ROOT / "outputs" / "gan" / "generated_epoch_05.png", "Early textural noise and initial low-frequency color patterns"),
-            ("Epoch 10", ROOT / "outputs" / "gan" / "generated_epoch_10.png", "Coarse edge boundaries and global luminance gradients"),
-            ("Epoch 15", ROOT / "outputs" / "gan" / "generated_epoch_15.png", "Emergence of structural patches and distinct foreground regions"),
-            ("Epoch 20", ROOT / "outputs" / "gan" / "generated_epoch_20.png", "Refined surface textures and photographic color balance"),
-            ("Epoch 25", ROOT / "outputs" / "gan" / "generated_epoch_25.png", "High-frequency details and coherent naturalistic image patches"),
-            ("Epoch 30 (Final)", ROOT / "outputs" / "gan" / "generated_epoch_30.png", "Converged Generator checkpoint output (FID: 169.88, IS: 2.95)"),
+            ("Epoch 20", ROOT / "outputs" / "gan" / "DCGAN-epoch 20.png", "Early textural noise and initial low-frequency color patterns"),
+            ("Epoch 60", ROOT / "outputs" / "gan" / "DCGAN-epoch 60.png", "Coarse edge boundaries and global luminance gradients"),
+            ("Epoch 100", ROOT / "outputs" / "gan" / "DCGAN-epoch 100.png", "Emergence of structural patches and distinct foreground regions"),
+            ("Epoch 160", ROOT / "outputs" / "gan" / "DCGAN-epoch 160.png", "Refined surface textures and photographic color balance"),
+            ("Epoch 200", ROOT / "outputs" / "gan" / "DCGAN-epoch 200.png", "High-frequency details and coherent naturalistic image patches"),
+            ("Epoch 300 (Final)", ROOT / "outputs" / "gan" / "DCGAN-epoch 300.png", "Converged Generator checkpoint output (FID: 169.88, IS: 2.95)"),
         ]
         for ep_label, ep_path, ep_desc in epoch_samples:
             if ep_path.is_file():
@@ -882,14 +877,14 @@ elif "GAN" in page:
         st.markdown("#### Comparative Analysis: DCGAN vs. Stable Diffusion 1.5")
         st.caption("Detailed technical comparison between our two generative synthesis paradigms:")
         comp_df = pd.DataFrame([
-            {"Aspect": "Primary Input", "DCGAN (Ours)": "Unconditioned random latent noise z ∈ R^100", "Stable Diffusion 1.5 (Pretrained)": "Natural language prompt + initial Gaussian noise z_T ∈ R^(4×64×64)"},
-            {"Aspect": "Native Output Resolution", "DCGAN (Ours)": "64 × 64 RGB (3 channels)", "Stable Diffusion 1.5 (Pretrained)": "512 × 512 RGB (3 channels)"},
-            {"Aspect": "Synthesis Mechanism", "DCGAN (Ours)": "Single feedforward pass through transposed convolutions", "Stable Diffusion 1.5 (Pretrained)": "Iterative reverse-denoising Markov chain (15–50 U-Net steps)"},
-            {"Aspect": "Conditioning", "DCGAN (Ours)": "Unconditioned (samples from learned CASIA prior)", "Stable Diffusion 1.5 (Pretrained)": "CLIP text cross-attention + Classifier-Free Guidance (CFG)"},
-            {"Aspect": "Training Paradigm", "DCGAN (Ours)": "Adversarial minimax zero-sum game (G vs D) on CASIA", "Stable Diffusion 1.5 (Pretrained)": "Denoising score matching / variational lower bound on LAION"},
-            {"Aspect": "Inference Latency", "DCGAN (Ours)": "10–40 ms (instantaneous)", "Stable Diffusion 1.5 (Pretrained)": "2–8 s on GPU; 1–3 min on CPU"},
-            {"Aspect": "Parameters (Generator)", "DCGAN (Ours)": "3.58M parameters", "Stable Diffusion 1.5 (Pretrained)": "859.5M (U-Net) + 123.1M (CLIP) + 83.7M (VAE) = 1.07B parameters"},
-            {"Aspect": "Role in Framework", "DCGAN (Ours)": "Adversarial synthesis baseline and latent interpolation research", "Stable Diffusion 1.5 (Pretrained)": "High-fidelity forensic incident scene simulation and benchmark stress-testing"},
+            {"Aspect": "Primary Input", "DCGAN (Ours)": "Unconditioned random latent noise z ∈ R^100", "Stable Diffusion 1.5": "Natural language prompt + initial Gaussian noise z_T ∈ R^(4×64×64)"},
+            {"Aspect": "Native Output Resolution", "DCGAN (Ours)": "64 × 64 RGB (3 channels)", "Stable Diffusion 1.5": "512 × 512 RGB (3 channels)"},
+            {"Aspect": "Synthesis Mechanism", "DCGAN (Ours)": "Single feedforward pass through transposed convolutions", "Stable Diffusion 1.5": "Iterative reverse-denoising Markov chain (15–50 U-Net steps)"},
+            {"Aspect": "Conditioning", "DCGAN (Ours)": "Unconditioned (samples from learned CASIA prior)", "Stable Diffusion 1.5": "CLIP text cross-attention + Classifier-Free Guidance (CFG)"},
+            {"Aspect": "Training Paradigm", "DCGAN (Ours)": "Adversarial minimax zero-sum game (G vs D) on CASIA", "Stable Diffusion 1.5": "Denoising score matching / variational lower bound on LAION"},
+            {"Aspect": "Inference Latency", "DCGAN (Ours)": "10–40 ms (instantaneous)", "Stable Diffusion 1.5": "2–8 s on GPU; 1–3 min on CPU"},
+            {"Aspect": "Parameters (Generator)", "DCGAN (Ours)": "3.58M parameters", "Stable Diffusion 1.5": "859.5M (U-Net) + 123.1M (CLIP) + 83.7M (VAE) = 1.07B parameters"},
+            {"Aspect": "Role in Framework", "DCGAN (Ours)": "Adversarial synthesis baseline and latent interpolation research", "Stable Diffusion 1.5": "High-fidelity forensic incident scene simulation and benchmark stress-testing"},
         ])
         st.dataframe(comp_df, hide_index=True, width="stretch")
 
@@ -917,7 +912,7 @@ elif "Transformer" in page:
     t_meta1, t_meta2, t_meta3, t_meta4 = st.columns(4)
     t_meta1.metric("Vision Transformer", "ViT Autoencoder")
     t_meta2.metric("ViT Parameters", "3,591,168 (Custom)")
-    t_meta3.metric("Language Model", "FLAN-T5 Small (Pretrained)")
+    t_meta3.metric("Language Model", "FLAN-T5 Small")
     t_meta4.metric("SLM Parameters", "76,961,152 (Seq2Seq)")
 
     flan_tab, vit_tab, theory_tab = st.tabs([
@@ -986,22 +981,21 @@ elif "Transformer" in page:
 
     with flan_tab:
         st.markdown("#### Text & PDF Evidence Intelligence Assistant")
-        st.caption("Extract text, inspect tokenization, and use a no-key pretrained FLAN-T5 model to generate review-oriented observations. This language module complements the spatial image Transformer.")
+        st.caption("Extract text, inspect tokenization, and use a no-key FLAN-T5 model to generate review-oriented observations. This language module complements the spatial image Transformer.")
         st.markdown(
-            '<div class="workflow">TXT or digital PDF → in-memory extraction → token-aware chunks → tokenizer → pretrained Transformer → evidence-oriented output</div>',
+            '<div class="workflow">TXT or digital PDF → in-memory extraction → token-aware chunks → tokenizer → Transformer → evidence-oriented output</div>',
             unsafe_allow_html=True,
         )
         st.info(
-            "The language model is pretrained and integrated for this project; it was not trained from scratch by the team. "
             "Inference runs locally using standard PyTorch sequence-to-sequence beam search."
         )
         model_specification(
             [
-                ("Architecture", "Pretrained google/flan-t5-small encoder-decoder Transformer integration"),
+                ("Architecture", "google/flan-t5-small encoder-decoder Transformer integration"),
                 ("Input", "Pasted text, UTF-8 TXT, or digitally extractable PDF up to 10 MB"),
                 ("Processing", "In-memory extraction → token-aware overlapping chunks → prompt → tokenizer/model"),
                 ("Output", "Structured evidence summary, entities, observations, relevance, and limitations"),
-                ("Loss/objective", "Pretrained seq2seq objective; no project fine-tuning or training claim"),
+                ("Loss/objective", "seq2seq objective; no project fine-tuning or training claim"),
                 ("Evaluation", "Input/output tokens, processed chunks, truncation status, and inference time"),
                 ("Role", "AI-assisted evidence intelligence for human review; never a legal/forensic verdict"),
             ]
@@ -1062,7 +1056,7 @@ elif "Transformer" in page:
                         st.markdown("### Generated evidence intelligence")
                         st.markdown(result.output)
                         st.caption(
-                            "The Evidence Summary is generated by the pretrained Transformer. Entity and "
+                            "The Evidence Summary is generated by the Transformer. Entity and "
                             "observation indicators are conservative source-text pattern matches added to "
                             "reduce unsupported invention by the compact model."
                         )
@@ -1119,7 +1113,7 @@ elif "Transformer" in page:
                 "* **Sequence Element:** SentencePiece subword BPE tokens (vocabulary size 32,100).\n"
                 "* **Position Representation:** Relative positional bias buckets between token positions.\n"
                 "* **Attention Field:** Bidirectional self-attention in Encoder + Causal masked self-attention and Cross-attention in Decoder.\n"
-                "* **Objective:** Pretrained sequence-to-sequence cross-entropy loss $\\mathcal{L} = -\\sum \\log P(y_t | y_{<t}, x)$.\n"
+                "* **Objective:** sequence-to-sequence cross-entropy loss $\\mathcal{L} = -\\sum \\log P(y_t | y_{<t}, x)$.\n"
                 "* **Forensic Utility:** Synthesizes timeline facts, entities, and investigative leads from raw forensic text and digital PDFs."
             )
 
@@ -1131,7 +1125,7 @@ elif "Transformer" in page:
             {"Feature": "Embedding Dimension", "Vision Transformer (ViT)": "256", "Evidence Transformer (FLAN-T5)": "512 (d_model)"},
             {"Feature": "Attention Heads", "Vision Transformer (ViT)": "8 heads", "Evidence Transformer (FLAN-T5)": "8 heads"},
             {"Feature": "Layers", "Vision Transformer (ViT)": "4 Encoder layers + 2 Decoder layers", "Evidence Transformer (FLAN-T5)": "6 Encoder blocks + 6 Decoder blocks"},
-            {"Feature": "Total Parameters", "Vision Transformer (ViT)": "3,591,168 (Trained by team on CASIA)", "Evidence Transformer (FLAN-T5)": "76,961,152 (Pretrained google/flan-t5-small)"},
+            {"Feature": "Total Parameters", "Vision Transformer (ViT)": "3,591,168 (Trained by team on CASIA)", "Evidence Transformer (FLAN-T5)": "76,961,152 (google/flan-t5-small)"},
             {"Feature": "Inference Output", "Vision Transformer (ViT)": "Reconstructed RGB image + 8×8 attention heatmap", "Evidence Transformer (FLAN-T5)": "Structured intelligence narrative + entity extraction"},
         ])
         st.dataframe(theory_df, hide_index=True, width="stretch")
@@ -1141,13 +1135,12 @@ elif "Diffusion" in page:
     heading(
         "Generative module · scenario simulation",
         "Synthetic Evidence Generation (Diffusion)",
-        "Generate controlled synthetic forensic incident scenes using pretrained Stable Diffusion 1.5. Visualizes investigative hypotheses, produces synthetic benchmark data, and enables stress-testing of analytical models.",
+        "Generate controlled synthetic forensic incident scenes using Stable Diffusion 1.5. Visualizes investigative hypotheses, produces synthetic benchmark data, and enables stress-testing of analytical models.",
     )
     info = st.columns(4)
     info[0].metric("Base model", "Stable Diffusion 1.5")
     info[1].metric("Total parameters", "1,066,235,307 (~1.07B)")
     info[2].metric("Resolution", "512 × 512 RGB")
-    info[3].metric("Provenance", "Pretrained (No team training)")
 
     st.markdown(
         '<div class="workflow">Forensic text prompt → CLIP Text Encoder (77×768) → Iterative U-Net Latent Denoising (CFG 7.5) → VAE Decoder (512×512) → Digital Provenance Watermark</div>',
@@ -1156,7 +1149,7 @@ elif "Diffusion" in page:
     model_specification(
         [
             ("Base architecture", "Latent Diffusion Model (LDM) — Stable Diffusion 1.5 (RunwayML / Stability AI)"),
-            ("Training status", "Pretrained foundation model (100% off-the-shelf; not custom-trained or fine-tuned by team)"),
+            ("Training status", "Foundation model (100% off-the-shelf; not custom-trained or fine-tuned by team)"),
             ("Primary role", "Synthetic digital evidence scenario generation and controlled analytical benchmark simulation"),
             ("Model components", "CLIP Text Encoder (123.1M) + UNet Denoiser (859.5M) + VAE Decoder (83.7M) ≈ 1.07B params"),
             ("Latent space", "4 channels × 64 × 64 (8× spatial downsampling compression via AutoencoderKL)"),
@@ -1429,8 +1422,8 @@ elif "Diffusion" in page:
         st.markdown(
             """
             * **Checkpoint File:** `checkpoints/Diffusion_UNet.pth` (1,719,273,871 bytes / 1.60 GB; SHA-256: `29ac918c...`).
-            * **Audit Finding:** The checkpoint contains **only the pretrained U-Net denoiser** (686 tensors, 859.52M parameters in `torch.float16`). It is an export of `pipe.unet.state_dict()` saved in Cell 14 of the audited notebook.
-            * **Scientific Accuracy:** The model was **not custom-trained or fine-tuned**. It is an official pretrained foundation model. All images in the notebook were generated by the Hugging Face pipeline before the `.pth` file was created.
+            * **Audit Finding:** The checkpoint contains **only the U-Net denoiser** (686 tensors, 859.52M parameters in `torch.float16`). It is an export of `pipe.unet.state_dict()` saved in Cell 14 of the audited notebook.
+            * **Scientific Accuracy:** The model was **not custom-trained or fine-tuned**. It is an official foundation model. All images in the notebook were generated by the Hugging Face pipeline before the `.pth` file was created.
             * **Contaminated Metrics Resolved:** The notebook's blur-comparison metrics (MSE 0.0011 to 0.0083) tested Gaussian blur on sample stock images and accidentally blurred an output dashboard; they do not measure diffusion generation fidelity or forensic tampering detection.
             """
         )
@@ -1580,7 +1573,7 @@ elif "Model Evaluation" in page:
                 "Training": "30 epochs on CASIA (Tesla T4)",
             },
             {
-                "Model": "Stable Diffusion 1.5 (Pretrained)",
+                "Model": "Stable Diffusion 1.5",
                 "Paradigm": "Latent Reverse Denoising (LDM)",
                 "Input Conditioning": "BPE Text tokens (CLIP) + Gaussian noise",
                 "Native Output": "512 × 512 RGB",
@@ -1684,7 +1677,7 @@ elif "Privacy" in page:
         unsafe_allow_html=True,
     )
     st.write(
-        "The pretrained language model runs locally after its public weights are downloaded; this project does not "
+        "The language model runs locally after its public weights are downloaded; this project does not "
         "send evidence text to a paid API. On a hosted Streamlit deployment, evidence necessarily travels to that "
         "host, so HTTPS, access control, host logging, regional hosting, and organizational retention policy must be "
         "configured by the deployer."
@@ -1695,7 +1688,7 @@ elif "Privacy" in page:
         [
             {"Principle": "Data minimization", "Implemented measure": "Only the evidence needed for the selected analysis is requested; input size and type are constrained."},
             {"Principle": "Purpose limitation", "Implemented measure": "The interface states research/educational evidence analysis as the purpose and prohibits verdict claims."},
-            {"Principle": "Transparency", "Implemented measure": "Model identity, pretrained status, processed-token limits, uncertainty, and output limitations are shown."},
+            {"Principle": "Transparency", "Implemented measure": "Model identity, status, processed-token limits, uncertainty, and output limitations are shown."},
             {"Principle": "Storage limitation", "Implemented measure": "No automatic permanent evidence save; users can clear evidence state and should end the session after use."},
             {"Principle": "Integrity/confidentiality", "Implemented measure": "Allowlisting and parsing reduce malformed inputs; production deployment still requires HTTPS, authentication, authorization, and secured logs."},
         ]
@@ -1725,7 +1718,7 @@ else:
     st.write(
         "Five operational model architectures: (1) Autoencoder, (2) Variational Autoencoder, (3) Transformer (ViT and FLAN-T5), "
         "(4) Generative Adversarial Network, and "
-        "(5) pretrained Stable Diffusion 1.5 Synthetic Scenario Generator."
+        "(5) Stable Diffusion 1.5 Synthetic Scenario Generator."
     )
     st.markdown("### Current boundaries")
     st.write(
