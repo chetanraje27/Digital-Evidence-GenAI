@@ -19,7 +19,6 @@ data/raw/
 data/processed/
 
 # Model checkpoints
-checkpoints/best_vae_v5_forensic.pth.zip
 checkpoints/Diffusion_UNet.pth
 
 # Archived/obsolete local artifacts
