@@ -13,9 +13,8 @@ from __future__ import annotations
 
 import csv
 import datetime
-import os
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable
 
@@ -25,6 +24,9 @@ from PIL import Image, ImageDraw, ImageFont
 
 # Model constants & provenance
 DIFFUSION_MODEL_ID = "stable-diffusion-v1-5/stable-diffusion-v1-5"
+LCM_ADAPTER_ID = "latent-consistency/lcm-lora-sdv1-5"
+LCM_INFERENCE_STEPS = 5
+LCM_CPU_SIZE = 384
 DEFAULT_GUIDANCE_SCALE = 7.5
 DEFAULT_INFERENCE_STEPS = 25
 DEFAULT_RESOLUTION = (512, 512)
@@ -208,10 +210,13 @@ class DiffusionService:
         model_id: str = DIFFUSION_MODEL_ID,
         checkpoint_unet_path: Path | str | None = None,
         device: torch.device | None = None,
+        *,
+        accelerated: bool = False,
     ) -> None:
         self.model_id = model_id
         self.checkpoint_unet_path = Path(checkpoint_unet_path) if checkpoint_unet_path else None
         self.device = device or get_default_device()
+        self.accelerated = accelerated
         self._pipe: Any = None
         self._pipeline_loaded: bool = False
 
@@ -236,7 +241,6 @@ class DiffusionService:
             status["allocated_vram_mb"] = round(torch.cuda.memory_allocated(self.device) / (1024**2), 2)
         else:
             status["device_name"] = "Host CPU"
-            status["warning"] = "CPU mode is active. Live inference will be slower; 10-15 steps or precomputed gallery is recommended."
         return status
 
     def load_pipeline(
@@ -257,10 +261,31 @@ class DiffusionService:
             ) from exc
 
         dtype = torch.float16 if self.is_cuda else torch.float32
+        model_source = self.model_id
+        if self.accelerated and not Path(model_source).is_dir():
+            from huggingface_hub import hf_hub_download
+            from huggingface_hub.errors import LocalEntryNotFoundError
+
+            try:
+                # Diffusers only needs the cached pipeline components, not the
+                # alternate weight formats in a complete Hub snapshot.
+                model_index = hf_hub_download(model_source, "model_index.json", local_files_only=True)
+                candidate = Path(model_index).parent
+                component_files = (
+                    "unet/diffusion_pytorch_model.safetensors",
+                    "vae/diffusion_pytorch_model.safetensors",
+                    "text_encoder/model.safetensors",
+                    "scheduler/scheduler_config.json",
+                    "tokenizer/vocab.json",
+                )
+                if all((candidate / name).is_file() for name in component_files):
+                    model_source = str(candidate)
+            except LocalEntryNotFoundError:
+                pass
 
         try:
             pipe = StableDiffusionPipeline.from_pretrained(
-                self.model_id,
+                model_source,
                 torch_dtype=dtype,
                 use_safetensors=True,
                 safety_checker=None,
@@ -275,14 +300,14 @@ class DiffusionService:
 
         pipe = pipe.to(self.device)
 
-        if self.is_cuda and use_attention_slicing:
+        if self.is_cuda and use_attention_slicing and not self.accelerated:
             try:
                 pipe.enable_attention_slicing()
             except Exception:
                 pass
 
         # If a verified custom/exported U-Net checkpoint was provided, load its state dict
-        if self.checkpoint_unet_path and self.checkpoint_unet_path.is_file():
+        if not self.accelerated and self.checkpoint_unet_path and self.checkpoint_unet_path.is_file():
             try:
                 ckpt = torch.load(self.checkpoint_unet_path, map_location=self.device, weights_only=True)
                 if isinstance(ckpt, dict) and "state_dict" in ckpt:
@@ -290,6 +315,23 @@ class DiffusionService:
             except Exception:
                 # If loading fails or weights_only raises, preserve standard pipeline weights
                 pass
+
+        if self.accelerated:
+            try:
+                from diffusers import LCMScheduler
+
+                pipe.load_lora_weights(
+                    LCM_ADAPTER_ID,
+                    weight_name="pytorch_lora_weights.safetensors",
+                    local_files_only=local_files_only,
+                )
+                pipe.fuse_lora()
+                pipe.unload_lora_weights()
+                pipe.scheduler = LCMScheduler.from_config(pipe.scheduler.config)
+            except Exception as exc:
+                raise DiffusionModelMissingError(
+                    f"Could not load the acceleration adapter '{LCM_ADAPTER_ID}': {exc}"
+                ) from exc
 
         self._pipe = pipe
         self._pipeline_loaded = True
@@ -301,6 +343,18 @@ class DiffusionService:
         progress_callback: Callable[[int, int, str], None] | None = None,
     ) -> DiffusionGenerationResult:
         """Execute text-to-image diffusion generation with optional intermediate latent capture."""
+        start_time = time.perf_counter()
+        if self.accelerated:
+            config = replace(
+                config,
+                num_inference_steps=LCM_INFERENCE_STEPS,
+                guidance_scale=1.0,
+                negative_prompt="",
+                height=min(config.height, LCM_CPU_SIZE) if not self.is_cuda else config.height,
+                width=min(config.width, LCM_CPU_SIZE) if not self.is_cuda else config.width,
+            )
+        if progress_callback and not self.is_loaded:
+            progress_callback(0, config.num_inference_steps, "Loading diffusion model weights...")
         pipe = self.load_pipeline()
 
         intermediate_snapshots: list[tuple[int, Image.Image]] = []
@@ -308,19 +362,15 @@ class DiffusionService:
 
         # Step callback for reverse-denoising latent capture
         def step_callback(pipeline_obj: Any, step_index: int, timestep: Any, callback_kwargs: dict[str, Any]) -> dict[str, Any]:
-            if config.capture_intermediates:
+            if config.capture_intermediates and step_index + 1 < config.num_inference_steps:
                 total_steps = config.num_inference_steps
-                milestones = {
-                    0: 1,
-                    max(1, total_steps // 4): total_steps // 4,
-                    max(1, total_steps // 2): total_steps // 2,
-                    max(1, (3 * total_steps) // 4): (3 * total_steps) // 4,
-                    total_steps - 1: total_steps,
+                milestones = {total_steps // 2} if self.accelerated else {
+                    1, total_steps // 4, total_steps // 2, 3 * total_steps // 4
                 }
-                if step_index in milestones:
+                if step_index + 1 in milestones:
                     latents = callback_kwargs.get("latents")
                     if latents is not None:
-                        captured_latents.append((milestones[step_index], latents.detach().clone()))
+                        captured_latents.append((step_index + 1, latents.detach().clone()))
             if progress_callback:
                 progress_callback(step_index + 1, config.num_inference_steps, f"Denoising step {step_index + 1}/{config.num_inference_steps}...")
             return callback_kwargs
@@ -331,8 +381,6 @@ class DiffusionService:
         if self.is_cuda:
             torch.cuda.synchronize()
             torch.cuda.reset_peak_memory_stats()
-
-        start_time = time.perf_counter()
 
         with torch.inference_mode():
             call_kwargs: dict[str, Any] = {
@@ -356,7 +404,6 @@ class DiffusionService:
         else:
             peak_gpu_mb = None
 
-        elapsed = time.perf_counter() - start_time
         final_img = result.images[0]
 
         # Decode intermediate latent snapshots using VAE
@@ -374,11 +421,14 @@ class DiffusionService:
                     except Exception:
                         pass
 
+        if config.capture_intermediates:
+            intermediate_snapshots.append((config.num_inference_steps, final_img))
+
         # Apply digital provenance watermark
         watermarked = apply_synthetic_watermark(
             final_img,
             text="SYNTHETIC DIGITAL EVIDENCE · NOT GENUINE",
-            subtext=f"Stable Diffusion 1.5 | Seed: {config.seed} | Steps: {config.num_inference_steps} | CFG: {config.guidance_scale}",
+            subtext=f"{'SD 1.5 + LCM' if self.accelerated else 'Stable Diffusion 1.5'} | Seed: {config.seed} | Steps: {config.num_inference_steps} | CFG: {config.guidance_scale}",
         )
 
         return DiffusionGenerationResult(
@@ -391,10 +441,10 @@ class DiffusionService:
             num_inference_steps=config.num_inference_steps,
             guidance_scale=config.guidance_scale,
             resolution=(config.width, config.height),
-            generation_time_seconds=elapsed,
+            generation_time_seconds=time.perf_counter() - start_time,
             peak_gpu_memory_mb=peak_gpu_mb,
             device=str(self.device),
-            model_id=self.model_id,
+            model_id=f"{self.model_id} + {LCM_ADAPTER_ID}" if self.accelerated else self.model_id,
         )
 
 

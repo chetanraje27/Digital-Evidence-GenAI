@@ -43,17 +43,16 @@ from src.gan_service import (
     slerp,
 )
 from src.diffusion_service import (
-    DEFAULT_GUIDANCE_SCALE,
-    DEFAULT_INFERENCE_STEPS,
+    DEFAULT_RESOLUTION,
     DEFAULT_SEED,
     DIFFUSION_MODEL_ID,
+    LCM_CPU_SIZE,
+    LCM_INFERENCE_STEPS,
     PRESET_SCENARIOS,
     SYNTHETIC_DISCLAIMER_TEXT,
     DiffusionGenerationConfig,
     DiffusionGenerationResult,
-    DiffusionModelMissingError,
     DiffusionService,
-    DiffusionServiceError,
     apply_synthetic_watermark,
     load_canonical_gallery,
     log_generation_event,
@@ -153,13 +152,15 @@ def load_gan():
     )
 
 
-@st.cache_resource(show_spinner="Initializing Stable Diffusion service…")
+@st.cache_resource(show_spinner="Loading Stable Diffusion 1.5 and its acceleration weights…")
 def load_diffusion():
-    return DiffusionService(
+    service = DiffusionService(
         model_id=DIFFUSION_MODEL_ID,
-        checkpoint_unet_path=configured_checkpoint("DIFFUSION_UNET_PATH", "checkpoints/Diffusion_UNet.pth"),
         device=DEVICE,
+        accelerated=True,
     )
+    service.load_pipeline()
+    return service
 
 
 @st.cache_data
@@ -874,7 +875,7 @@ elif "GAN" in page:
                 language="text",
             )
 
-        st.markdown("#### Comparative Analysis: DCGAN vs. Stable Diffusion 1.5")
+        st.markdown("#### Benchmark comparison: DCGAN vs. original Stable Diffusion 1.5 pipeline")
         st.caption("Detailed technical comparison between our two generative synthesis paradigms:")
         comp_df = pd.DataFrame([
             {"Aspect": "Primary Input", "DCGAN (Ours)": "Unconditioned random latent noise z ∈ R^100", "Stable Diffusion 1.5": "Natural language prompt + initial Gaussian noise z_T ∈ R^(4×64×64)"},
@@ -1138,12 +1139,14 @@ elif "Diffusion" in page:
         "Generate controlled synthetic forensic incident scenes using Stable Diffusion 1.5. Visualizes investigative hypotheses, produces synthetic benchmark data, and enables stress-testing of analytical models.",
     )
     info = st.columns(4)
+    diffusion_width, diffusion_height = DEFAULT_RESOLUTION if DEVICE.type == "cuda" else (LCM_CPU_SIZE, LCM_CPU_SIZE)
     info[0].metric("Base model", "Stable Diffusion 1.5")
     info[1].metric("Total parameters", "1,066,235,307 (~1.07B)")
-    info[2].metric("Resolution", "512 × 512 RGB")
+    info[2].metric("Resolution", f"{diffusion_width} × {diffusion_height} RGB")
+    info[3].metric("Denoising steps", LCM_INFERENCE_STEPS)
 
     st.markdown(
-        '<div class="workflow">Forensic text prompt → CLIP Text Encoder (77×768) → Iterative U-Net Latent Denoising (CFG 7.5) → VAE Decoder (512×512) → Digital Provenance Watermark</div>',
+        '<div class="workflow">Forensic text prompt → CLIP text encoder → U-Net with LCM-LoRA → VAE decoder → Digital provenance watermark</div>',
         unsafe_allow_html=True,
     )
     model_specification(
@@ -1152,10 +1155,9 @@ elif "Diffusion" in page:
             ("Training status", "Foundation model (100% off-the-shelf; not custom-trained or fine-tuned by team)"),
             ("Primary role", "Synthetic digital evidence scenario generation and controlled analytical benchmark simulation"),
             ("Model components", "CLIP Text Encoder (123.1M) + UNet Denoiser (859.5M) + VAE Decoder (83.7M) ≈ 1.07B params"),
-            ("Latent space", "4 channels × 64 × 64 (8× spatial downsampling compression via AutoencoderKL)"),
-            ("Guidance mode", "Classifier-Free Guidance (CFG scale 7.5, extrapolating conditional from unconditional prior)"),
-            ("Denoising schedule", "PNDM / DDIM multi-step reverse denoising (typically 10–30 steps)"),
-            ("Checkpoint status", "checkpoints/Diffusion_UNet.pth contains the exported U-Net weights (859.5M FP16 params; 1.60 GB)"),
+            ("Latent space", f"4 channels × {diffusion_height // 8} × {diffusion_width // 8}"),
+            ("Guidance", "Scale 1.0 with the LCM-LoRA adapter"),
+            ("Denoising schedule", f"LCM scheduler with {LCM_INFERENCE_STEPS} steps"),
             ("Output protection", "Permanent 'SYNTHETIC DIGITAL EVIDENCE · NOT GENUINE' provenance watermark on all exports"),
             ("Forensic boundary", "Generates synthetic scenes; does not verify authenticity, detect tampering, or provide a forensic verdict"),
         ]
@@ -1200,86 +1202,49 @@ elif "Diffusion" in page:
             disabled=not diffusion_consent,
         )
 
-        with st.expander("Advanced generation controls & hardware configuration", expanded=False):
-            col_a, col_b = st.columns(2)
-            with col_a:
-                negative_prompt = st.text_input(
-                    "Negative prompt (elements to suppress)",
-                    value="distorted, blurry, low quality, cartoon, 3d render, illustration, cgi, watermark, signature, text, people, faces",
-                    key="diffusion_negative_prompt",
-                    disabled=not diffusion_consent,
-                )
-                recommended_steps = 25 if torch.cuda.is_available() else 15
-                num_steps = st.slider(
-                    "Inference denoising steps",
-                    min_value=5,
-                    max_value=50,
-                    value=recommended_steps,
-                    step=5,
-                    key="diffusion_steps_slider",
-                    help="Higher steps refine high-frequency details but increase generation latency proportionally.",
-                    disabled=not diffusion_consent,
-                )
-            with col_b:
-                cfg_scale = st.slider(
-                    "Guidance scale (CFG)",
-                    min_value=1.0,
-                    max_value=15.0,
-                    value=DEFAULT_GUIDANCE_SCALE,
-                    step=0.5,
-                    key="diffusion_cfg_slider",
-                    help="How strongly the generation adheres to the prompt. 7.0–8.0 is standard for Stable Diffusion 1.5.",
-                    disabled=not diffusion_consent,
-                )
-                seed_col, rand_col = st.columns([3, 1])
-                with seed_col:
-                    gen_seed = st.number_input(
-                        "Random seed",
-                        min_value=0,
-                        max_value=2_147_483_647,
-                        value=default_seed,
-                        step=1,
-                        key="diffusion_seed_input",
-                        disabled=not diffusion_consent,
-                    )
-                with rand_col:
-                    st.write("")
-                    st.write("")
-                    if st.button("🎲 Random", key="diffusion_randomize_seed", disabled=not diffusion_consent):
-                        gen_seed = int(time.time() % 1_000_000)
-                        st.session_state["diffusion_seed_input"] = gen_seed
-
+        with st.expander("Generation options", expanded=False):
+            st.button(
+                "Randomize seed",
+                key="diffusion_randomize_seed",
+                on_click=lambda: st.session_state.update(diffusion_seed_input=time.time_ns() % 2_147_483_648),
+                disabled=not diffusion_consent,
+            )
+            gen_seed = st.number_input(
+                "Random seed",
+                min_value=0,
+                max_value=2_147_483_647,
+                value=default_seed,
+                step=1,
+                key="diffusion_seed_input",
+                disabled=not diffusion_consent,
+            )
             capture_latent_snaps = st.checkbox(
-                "Capture intermediate reverse-denoising latents (displays progressive emergence of scene geometry)",
-                value=True,
+                "Show a denoising preview",
+                value=False,
                 key="diffusion_capture_latents",
+                help="Decodes an extra preview image and increases generation time.",
                 disabled=not diffusion_consent,
             )
 
-        # Hardware runtime notification
-        if torch.cuda.is_available():
-            vram_gb = round(torch.cuda.get_device_properties(0).total_memory / (1024**3), 1)
-            st.caption(f"⚡ GPU Acceleration: {torch.cuda.get_device_name(0)} ({vram_gb} GB VRAM) · FP16 precision enabled.")
-        else:
-            st.warning(
-                "ℹ️ **CPU Environment Active:** Live generation on CPU executes in 32-bit floating point and typically takes 1–3 minutes per image. "
-                "For instantaneous review, see the **Canonical Precomputed Gallery** tab for verified Tesla T4 outputs."
-            )
+        runtime_device = torch.cuda.get_device_name(DEVICE) if DEVICE.type == "cuda" else "CPU"
+        st.caption(f"Running on {runtime_device}. Weights load once when this page opens.")
+
+        service = None
+        try:
+            service = load_diffusion()
+        except Exception as exc:
+            st.error(f"Unable to prepare live generation. Check the Hugging Face cache or internet connection. {exc}")
 
         generate_btn = st.button(
             "🚀 Generate Synthetic Incident Scene",
             type="primary",
-            disabled=not diffusion_consent or not prompt_text.strip(),
+            disabled=service is None or not diffusion_consent or not prompt_text.strip(),
             key="diffusion_generate_btn",
         )
 
-        if generate_btn and diffusion_consent:
-            service = load_diffusion()
+        if generate_btn and diffusion_consent and service is not None:
             config = DiffusionGenerationConfig(
                 prompt=prompt_text.strip(),
-                negative_prompt=negative_prompt.strip(),
-                num_inference_steps=int(num_steps),
-                guidance_scale=float(cfg_scale),
                 seed=int(gen_seed),
                 capture_intermediates=capture_latent_snaps,
             )
@@ -1304,14 +1269,6 @@ elif "Diffusion" in page:
                 log_file = ROOT / "outputs" / "diffusion" / "generation_log.csv"
                 log_generation_event(result, log_file)
 
-            except DiffusionModelMissingError as exc:
-                progress_bar.empty()
-                status_text.empty()
-                st.error(f"Model Loading Error: {exc}")
-                st.info(
-                    "To generate live images, Stable Diffusion 1.5 foundation weights must be downloaded from Hugging Face Hub. "
-                    "In the meantime, you can inspect the verified canonical outputs in the **Canonical Precomputed Gallery** tab."
-                )
             except Exception as exc:
                 progress_bar.empty()
                 status_text.empty()
@@ -1391,7 +1348,7 @@ elif "Diffusion" in page:
         st.caption("Measurements conducted with CUDA synchronization and peak memory allocator tracking on 512×512 images.")
 
     with arch_tab:
-        st.markdown("#### Latent Diffusion Model Architecture (Stable Diffusion 1.5)")
+        st.markdown("#### Original Stable Diffusion 1.5 benchmark architecture")
         st.markdown(
             """
             Stable Diffusion operates in a **compressed latent space** rather than pixel space, achieving a $48\\times$ dimensional reduction:
@@ -1452,7 +1409,7 @@ elif "Model Evaluation" in page:
     kpi_cols[1].metric("02 · Variational AE", "32.95 dB PSNR", "SSIM 0.9611 · 256-D Latent")
     kpi_cols[3].metric("04 · GAN", "169.88 FID", "IS 2.95 ± 0.13 · 30 Epochs")
     kpi_cols[2].metric("03 · Transformer", "27.27 dB PSNR", "ViT + FLAN-T5 SLM")
-    kpi_cols[4].metric("05 · Diffusion", "1.07B Params", "512×512 LDM · CFG 7.5")
+    kpi_cols[4].metric("05 · Diffusion", "1.07B Params", f"LCM-LoRA · {LCM_INFERENCE_STEPS} steps")
 
     eval_tab_master, eval_tab_rec, eval_tab_gen, eval_tab_multi, eval_tab_roc = st.tabs([
         "🌐 Master 5-Model Evaluation Matrix",
@@ -1559,7 +1516,7 @@ elif "Model Evaluation" in page:
 
     with eval_tab_gen:
         st.markdown("### 2. Generative Evidence Synthesis Benchmark (Adversarial vs. Diffusion)")
-        st.caption("Distribution fidelity, sample diversity, and generative mechanics comparing DCGAN and Stable Diffusion 1.5:")
+        st.caption("Historical benchmark comparing DCGAN with the original Stable Diffusion 1.5 pipeline.")
         gen_comp_df = pd.DataFrame([
             {
                 "Model": "DCGAN Generator (Ours)",
