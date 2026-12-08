@@ -152,14 +152,23 @@ def load_gan():
     )
 
 
-@st.cache_resource(show_spinner="Loading Stable Diffusion 1.5 and its acceleration weights…")
+@st.cache_resource(show_spinner=False)
 def load_diffusion():
     service = DiffusionService(
         model_id=DIFFUSION_MODEL_ID,
         device=DEVICE,
         accelerated=True,
     )
-    service.load_pipeline()
+    progress = st.empty()
+
+    def on_model_progress(step: int, total: int, message: str) -> None:
+        percent = 100 * step // total
+        progress.progress(percent, text=f"Model setup · {percent}% · {message}")
+
+    try:
+        service.load_pipeline(progress_callback=on_model_progress)
+    finally:
+        progress.empty()
     return service
 
 
@@ -1179,23 +1188,28 @@ elif "Diffusion" in page:
     with gen_tab:
         st.markdown("#### Scenario Configuration")
         scenario_names = list(PRESET_SCENARIOS.keys()) + ["Custom Scenario Prompt"]
+
+        def apply_diffusion_preset():
+            preset = PRESET_SCENARIOS.get(st.session_state["diffusion_scenario_preset"], {})
+            st.session_state["diffusion_prompt_input"] = preset.get("prompt", "")
+            st.session_state["diffusion_seed_input"] = preset.get("seed", DEFAULT_SEED)
+            st.session_state.pop("active_diffusion_result", None)
+
         selected_preset = st.selectbox(
             "Select a preset forensic incident template or write a custom scenario:",
             scenario_names,
             key="diffusion_scenario_preset",
+            on_change=apply_diffusion_preset,
         )
 
-        default_prompt = ""
-        default_seed = DEFAULT_SEED
-        if selected_preset in PRESET_SCENARIOS:
-            preset_data = PRESET_SCENARIOS[selected_preset]
-            default_prompt = preset_data["prompt"]
-            default_seed = preset_data["seed"]
+        preset_data = PRESET_SCENARIOS.get(selected_preset, {})
+        st.session_state.setdefault("diffusion_prompt_input", preset_data.get("prompt", ""))
+        st.session_state.setdefault("diffusion_seed_input", preset_data.get("seed", DEFAULT_SEED))
+        if preset_data:
             st.info(f"**{preset_data['title']}:** {preset_data['description']}")
 
         prompt_text = st.text_area(
             "Forensic scene prompt",
-            value=default_prompt,
             height=110,
             placeholder="Describe the incident scene (e.g., damaged vehicles, broken windows, scattered documents, road debris)…",
             key="diffusion_prompt_input",
@@ -1213,7 +1227,6 @@ elif "Diffusion" in page:
                 "Random seed",
                 min_value=0,
                 max_value=2_147_483_647,
-                value=default_seed,
                 step=1,
                 key="diffusion_seed_input",
                 disabled=not diffusion_consent,
@@ -1227,13 +1240,14 @@ elif "Diffusion" in page:
             )
 
         runtime_device = torch.cuda.get_device_name(DEVICE) if DEVICE.type == "cuda" else "CPU"
-        st.caption(f"Running on {runtime_device}. Weights load once when this page opens.")
-
         service = None
         try:
             service = load_diffusion()
         except Exception as exc:
             st.error(f"Unable to prepare live generation. Check the Hugging Face cache or internet connection. {exc}")
+
+        if service is not None:
+            st.caption(f"Model ready · {runtime_device}")
 
         generate_btn = st.button(
             "🚀 Generate Synthetic Incident Scene",
@@ -1243,35 +1257,31 @@ elif "Diffusion" in page:
         )
 
         if generate_btn and diffusion_consent and service is not None:
+            st.session_state.pop("active_diffusion_result", None)
             config = DiffusionGenerationConfig(
                 prompt=prompt_text.strip(),
                 seed=int(gen_seed),
                 capture_intermediates=capture_latent_snaps,
             )
 
-            progress_bar = st.progress(0)
-            status_text = st.empty()
+            progress_bar = st.progress(0, text="0% · Preparing the prompt")
 
             def on_progress(step: int, total: int, msg: str) -> None:
-                pct = int((step / max(1, total)) * 100)
-                progress_bar.progress(min(100, pct))
-                status_text.text(msg)
+                percent = 90 * step // total
+                message = "Decoding the image" if step == total else msg
+                progress_bar.progress(percent, text=f"{percent}% · {message}")
 
             try:
-                with st.spinner("Generating synthetic scene with Stable Diffusion 1.5…"):
-                    result = service.generate(config, progress_callback=on_progress)
-
-                progress_bar.progress(100)
-                status_text.empty()
-                st.session_state["active_diffusion_result"] = result
+                result = service.generate(config, progress_callback=on_progress)
 
                 # Append generation audit log
                 log_file = ROOT / "outputs" / "diffusion" / "generation_log.csv"
                 log_generation_event(result, log_file)
+                st.session_state["active_diffusion_result"] = result
+                progress_bar.progress(100, text=f"100% · Scene ready in {result.generation_time_seconds:.1f} s")
 
             except Exception as exc:
                 progress_bar.empty()
-                status_text.empty()
                 st.error(f"Generation failure: {exc}")
 
         # Render active or stored result
@@ -1287,6 +1297,7 @@ elif "Diffusion" in page:
                 )
             with img_right:
                 st.markdown("#### Generation Metadata")
+                st.caption(active_res.prompt)
                 st.metric("Generation latency", f"{active_res.generation_time_seconds:.2f} s")
                 if active_res.peak_gpu_memory_mb is not None:
                     st.metric("Peak GPU memory", f"{active_res.peak_gpu_memory_mb:.1f} MB")

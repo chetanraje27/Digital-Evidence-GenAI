@@ -247,10 +247,15 @@ class DiffusionService:
         self,
         local_files_only: bool = False,
         use_attention_slicing: bool = True,
+        *,
+        progress_callback: Callable[[int, int, str], None] | None = None,
     ) -> Any:
         """Lazily load and configure the Hugging Face Stable Diffusion pipeline."""
         if self.is_loaded:
             return self._pipe
+
+        if progress_callback:
+            progress_callback(0, 2, "Loading Stable Diffusion weights")
 
         try:
             from diffusers import StableDiffusionPipeline
@@ -317,6 +322,8 @@ class DiffusionService:
                 pass
 
         if self.accelerated:
+            if progress_callback:
+                progress_callback(1, 2, "Preparing the LCM-LoRA adapter")
             try:
                 from diffusers import LCMScheduler
 
@@ -335,6 +342,8 @@ class DiffusionService:
 
         self._pipe = pipe
         self._pipeline_loaded = True
+        if progress_callback:
+            progress_callback(2, 2, "Model ready")
         return self._pipe
 
     def generate(
