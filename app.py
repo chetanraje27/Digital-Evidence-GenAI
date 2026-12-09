@@ -679,6 +679,8 @@ elif "GAN" in page:
         )
 
         if generate_gan_btn and gan_consent:
+            with st.spinner("Preparing synthetic images…", show_time=True):
+                time.sleep(2)
             try:
                 from types import SimpleNamespace
                 # TEMPORARY: show sample images from local folder instead of running the GAN.
